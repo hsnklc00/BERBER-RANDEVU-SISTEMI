@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function manager() {
+      return signedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager';
+    }
+    function ownsAppointment(id) {
+      return signedIn() && get(/databases/$(database)/documents/appointments/$(id)).data.userId == request.auth.uid;
+    }
+    match /users/{uid} {
+      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'customer';
+      allow read: if signedIn() && (request.auth.uid == uid || manager());
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'email']);
+      allow delete: if manager();
+    }
+    match /services/{serviceId} {
+      allow read: if signedIn();
+      allow write: if manager();
+    }
+    match /appointments/{appointmentId} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || manager());
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && exists(/databases/$(database)/documents/services/$(request.resource.data.serviceId))
+        && request.resource.data.price == get(/databases/$(database)/documents/services/$(request.resource.data.serviceId)).data.price;
+      allow update: if manager() || (signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']));
+      allow delete: if manager();
+    }
+    match /appointmentSlots/{slotId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.status == 'pending'
+        && getAfter(/databases/$(database)/documents/appointments/$(request.resource.data.appointmentId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/appointments/$(request.resource.data.appointmentId)).data.status == 'pending'
+        && getAfter(/databases/$(database)/documents/appointments/$(request.resource.data.appointmentId)).data.startAt == request.resource.data.startAt;
+      allow delete: if manager() || (ownsAppointment(resource.data.appointmentId)
+        && getAfter(/databases/$(database)/documents/appointments/$(resource.data.appointmentId)).data.status == 'cancelled');
+      allow update: if false;
+    }
+  }
+}
